@@ -116,6 +116,24 @@ function saveHi(){try{localStorage.setItem('houki-hi',hi)}catch(e){}}
 
 /* ---------- sound ---------- */
 let ac=null,soundOn=false;
+let away=document.hidden; // true while the page is hidden or closed: nothing may sound
+const liveEls=new Set();  // <audio> elements currently playing (fallback path)
+function playEl(e){if(away)return;liveEls.add(e);e.onended=()=>liveEls.delete(e);e.play().catch(()=>{})}
+function resumeAc(){if(ac&&!away&&ac.state!=='running')ac.resume().catch(()=>{})}
+function newAc(){
+  ac=new (window.AudioContext||window.webkitAudioContext)();
+  ac.addEventListener('statechange',()=>{if(away&&ac.state==='running')ac.suspend().catch(()=>{})}); // iOS may restart it by itself
+}
+function setAway(v){
+  away=v;
+  if(v){
+    if(ac)ac.suspend().catch(()=>{});
+    liveEls.forEach(e=>e.pause());liveEls.clear();
+  }else{
+    if(soundOn)resumeAc();
+    if(useEl&&curTrack&&els[curTrack]&&els[curTrack].paused)playEl(els[curTrack]);
+  }
+}
 function sfx(type){
   if(!soundOn||!ac)return;
   const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime;
@@ -154,18 +172,18 @@ const BOMB_VOL=.55;
 function playOnce(name,vol){ // one-shot sound effect from a loaded file
   if(!bgmStarted||!soundOn)return;
   if(ac&&!useEl&&buffers[name]){const s=ac.createBufferSource(),g=ac.createGain();s.buffer=buffers[name];g.gain.value=vol;s.connect(g).connect(ac.destination);s.start();return}
-  try{const e=new Audio(TRACK_SRC[name]);e.volume=Math.min(1,vol);e.play().catch(()=>{})}catch(e){}
+  try{const e=new Audio(TRACK_SRC[name]);e.volume=Math.min(1,vol);playEl(e)}catch(e){}
 }
 function playBomb(rate=1,vol=1){ // one-shot explosion; overlapping copies are fine
   if(!bgmStarted||!soundOn)return;
   if(ac&&!useEl&&buffers.bomb){const s=ac.createBufferSource(),g=ac.createGain();s.buffer=buffers.bomb;s.playbackRate.value=rate;g.gain.value=BOMB_VOL*vol;s.connect(g).connect(ac.destination);s.start();return}
-  try{const e=new Audio(TRACK_SRC.bomb);e.volume=Math.min(1,BOMB_VOL*vol);e.play().catch(()=>{})}catch(e){}
+  try{const e=new Audio(TRACK_SRC.bomb);e.volume=Math.min(1,BOMB_VOL*vol);playEl(e)}catch(e){}
 }
 function fadeOutBgm(sec){if(!bgmStarted)return;stopCurrent(sec);curTrack=null;wantTrack=null}
 function playWarn(){
   if(!bgmStarted||!soundOn)return;
   if(ac&&!useEl&&buffers.warn){const s=ac.createBufferSource(),g=ac.createGain();s.buffer=buffers.warn;g.gain.value=WARN_VOL;s.connect(g).connect(ac.destination);s.start();return}
-  try{const e=els.warn||(els.warn=new Audio(TRACK_SRC.warn));e.volume=Math.min(1,WARN_VOL*1.6);e.currentTime=0;e.play().catch(()=>{})}catch(e){}
+  try{const e=els.warn||(els.warn=new Audio(TRACK_SRC.warn));e.volume=Math.min(1,WARN_VOL*1.6);e.currentTime=0;playEl(e)}catch(e){}
 }
 function playTrack(n,opt={}){
   const fOut=opt.out??.5,fIn=opt.in??.6;
@@ -175,12 +193,12 @@ function playTrack(n,opt={}){
   if(ac&&!useEl){
     loadTrack(n).then(()=>{
       if(curTrack!==n||curSrc)return;
-      if(ac.state!=='running')ac.resume().catch(()=>{});
+      resumeAc();
       const s=ac.createBufferSource(),g=ac.createGain();s.buffer=buffers[n];s.loop=true;g.gain.value=0;
       s.connect(g).connect(bgmGain);s.start();const t=ac.currentTime;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(1,t+fIn);curSrc={s,g};
     }).catch(()=>{useEl=true;curTrack=null;playTrack(n)});
   }else{
-    try{const e=els[n]||(els[n]=new Audio(TRACK_SRC[n]));e.loop=true;e.volume=0;e.muted=!soundOn;e.currentTime=0;e.play().catch(()=>{});const st=performance.now();const iv=setInterval(()=>{const r=Math.min(1,(performance.now()-st)/(fIn*1000));e.volume=BGM_VOL*r;if(r>=1)clearInterval(iv)},50)}catch(e){}
+    try{const e=els[n]||(els[n]=new Audio(TRACK_SRC[n]));e.loop=true;e.volume=0;e.muted=!soundOn;e.currentTime=0;playEl(e);const st=performance.now();const iv=setInterval(()=>{const r=Math.min(1,(performance.now()-st)/(fIn*1000));e.volume=BGM_VOL*r;if(r>=1)clearInterval(iv)},50)}catch(e){}
   }
 }
 function startBgm(){
@@ -195,8 +213,8 @@ function applySound(){
   for(const k in els)els[k].muted=!soundOn;
 }
 function enableAudio(on){
-  if(!ac){try{ac=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}}
-  if(ac&&ac.state==='suspended')ac.resume();
+  if(!ac){try{newAc()}catch(e){}}
+  resumeAc();
   soundOn=on;startBgm();applySound();
 }
 const soundBtn=document.getElementById('soundBtn');
@@ -205,13 +223,17 @@ soundBtn.onclick=()=>enableAudio(!soundOn);
    Web Audio in silent mode unless the audio session is set to playback. */
 try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(e){}
 function unlockAudio(){
-  if(!ac){try{ac=new (window.AudioContext||window.webkitAudioContext)()}catch(e){return}}
-  if(ac.state!=='running'){ac.resume().catch(()=>{})}
+  away=document.hidden;
+  if(!ac){try{newAc()}catch(e){return}}
+  resumeAc();
   try{const b=ac.createBuffer(1,1,22050),src=ac.createBufferSource();src.buffer=b;src.connect(ac.destination);src.start(0)}catch(e){}
-  if(useEl&&curTrack&&els[curTrack]&&els[curTrack].paused&&soundOn)els[curTrack].play().catch(()=>{});
+  if(useEl&&curTrack&&els[curTrack]&&els[curTrack].paused&&soundOn)playEl(els[curTrack]);
 }
 ['touchend','click','keydown'].forEach(ev=>document.addEventListener(ev,unlockAudio,{capture:true,passive:true}));
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ac&&soundOn&&ac.state!=='running')ac.resume().catch(()=>{})});
+/* Stop all sound when the tab/app is hidden or closed, and pick it up again on return */
+document.addEventListener('visibilitychange',()=>setAway(document.hidden));
+addEventListener('pagehide',()=>setAway(true));
+addEventListener('pageshow',()=>setAway(document.hidden));
 
 /* ---------- input ---------- */
 const keys={};
