@@ -119,10 +119,39 @@ let ac=null,soundOn=false;
 let away=document.hidden; // true while the page is hidden or closed: nothing may sound
 const liveEls=new Set();  // <audio> elements currently playing (fallback path)
 function playEl(e){if(away)return;liveEls.add(e);e.onended=()=>liveEls.delete(e);e.play().catch(()=>{})}
-function resumeAc(){if(ac&&!away&&ac.state!=='running')ac.resume().catch(()=>{})}
+// no state check here: right after suspend() the state can still read 'running' although it is about to stop
+function resumeAc(){if(ac&&!away)ac.resume().catch(()=>{})}
 function newAc(){
-  ac=new (window.AudioContext||window.webkitAudioContext)();
-  ac.addEventListener('statechange',()=>{if(away&&ac.state==='running')ac.suspend().catch(()=>{})}); // iOS may restart it by itself
+  const a=ac=new (window.AudioContext||window.webkitAudioContext)();
+  a.addEventListener('statechange',()=>{
+    if(a!==ac)return;
+    if(away){if(a.state==='running')a.suspend().catch(()=>{})} // iOS may restart it by itself
+    else if(soundOn&&a.state==='suspended')resumeAc();         // a late suspend() finished after we came back
+  });
+}
+/* After coming back, make sure the audio clock really moves. Phones can refuse to resume without a
+   tap, or leave the context dead; then the next tap builds a fresh one (see unlockAudio). */
+let stuck=false,reviveId=0;
+function revive(){
+  const id=++reviveId;let n=0;stuck=false;
+  (function tick(){
+    if(id!==reviveId||away||!ac||!soundOn)return;
+    const a=ac,t=a.currentTime;resumeAc();
+    setTimeout(()=>{
+      if(id!==reviveId||away||a!==ac)return;
+      stuck=!(a.state==='running'&&a.currentTime>t);
+      if(stuck&&++n<8)tick();
+    },400);
+  })();
+}
+function rebuildAc(){
+  if(Object.keys(loading).some(k=>!buffers[k]))return; // still decoding on the current context
+  const old=ac,n=curTrack;
+  try{newAc()}catch(e){ac=old;return}
+  try{old.close().catch(()=>{})}catch(e){}
+  stuck=false;curSrc=null;
+  bgmGain=ac.createGain();bgmGain.gain.value=soundOn?BGM_VOL:0;bgmGain.connect(ac.destination);
+  if(n){curTrack=null;playTrack(n)}
 }
 function setAway(v){
   away=v;
@@ -130,7 +159,7 @@ function setAway(v){
     if(ac)ac.suspend().catch(()=>{});
     liveEls.forEach(e=>e.pause());liveEls.clear();
   }else{
-    if(soundOn)resumeAc();
+    if(soundOn)revive();
     if(useEl&&curTrack&&els[curTrack]&&els[curTrack].paused)playEl(els[curTrack]);
   }
 }
@@ -225,6 +254,7 @@ try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(e){}
 function unlockAudio(){
   away=document.hidden;
   if(!ac){try{newAc()}catch(e){return}}
+  if(stuck&&soundOn&&bgmStarted&&!useEl&&!away){rebuildAc();revive()}
   resumeAc();
   try{const b=ac.createBuffer(1,1,22050),src=ac.createBufferSource();src.buffer=b;src.connect(ac.destination);src.start(0)}catch(e){}
   if(useEl&&curTrack&&els[curTrack]&&els[curTrack].paused&&soundOn)playEl(els[curTrack]);
@@ -234,6 +264,7 @@ function unlockAudio(){
 document.addEventListener('visibilitychange',()=>setAway(document.hidden));
 addEventListener('pagehide',()=>setAway(true));
 addEventListener('pageshow',()=>setAway(document.hidden));
+addEventListener('focus',()=>{if(away&&!document.hidden)setAway(false)}); // some browsers skip the events above
 
 /* ---------- input ---------- */
 const keys={};
